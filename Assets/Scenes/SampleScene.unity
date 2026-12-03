@@ -150,7 +150,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: b42b08ae719fb0a4598b5a7ef6626f31, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::WaterGridMesh
-  quadsPerSide: 200
+  quadsPerSide: 93
   size: 50
   boundsPadding: 20
 --- !u!23 &328004953
@@ -178,7 +178,7 @@ MeshRenderer:
   m_RenderingLayerMask: 1
   m_RendererPriority: 0
   m_Materials:
-  - {fileID: 2100000, guid: 09b2c98d8b62a57459dd490d6cc7da7c, type: 2}
+  - {fileID: 2100000, guid: ea35de3630bab8e4db191d9128062c3c, type: 2}
   m_StaticBatchInfo:
     firstSubMesh: 0
     subMeshCount: 0
