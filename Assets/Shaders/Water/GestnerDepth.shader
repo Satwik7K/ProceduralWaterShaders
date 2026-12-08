@@ -15,13 +15,11 @@ Shader "Water/GerstnerDepth"
         _RefractionStrength ("Refraction strength", Range(0, 0.3)) = 0.05
         _EdgeSoftness ("Shoreline softness (m)", Range(0.01, 2)) = 0.3
 
-        // Lighting
         _Smoothness         ("Smoothness", Range(0, 1)) = 0.9
         _SpecIntensity      ("Specular intensity", Range(0, 4)) = 1.5
         _FresnelF0          ("Fresnel F0", Range(0, 0.1)) = 0.02
         _ReflectionStrength ("Reflection strength", Range(0, 1)) = 1
 
-        // Waves: (direction in degrees, steepness, wavelength, phase offset)
         _AmplitudeScale ("Amplitude Scale", Range(0, 2)) = 1
         _SpeedScale     ("Speed Scale", Range(0, 3)) = 1
         _WaveA ("Wave A (dir deg, steepness, length, phase)", Vector) = (0, 0.25, 20, 0)
@@ -32,16 +30,12 @@ Shader "Water/GerstnerDepth"
 
     SubShader
     {
-        // Transparent queue: draws after all opaque objects, so the depth and opaque textures are ready.
         Tags { "RenderType"="Transparent" "Queue"="Transparent" "RenderPipeline"="UniversalPipeline" }
 
         Pass
         {
             Tags { "LightMode"="UniversalForward" }
 
-            // We composite the seabed colour ourselves, so there is no alpha blending.
-            // ZWrite stays ON so the waves occlude each other correctly: without it, triangles would
-            // overwrite each other in mesh order and a back wave could paint over a front wave.
             ZWrite On
 
             HLSLPROGRAM
@@ -50,9 +44,7 @@ Shader "Water/GerstnerDepth"
 
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
-            // SampleSceneDepth(uv): raw depth of the nearest opaque surface at a screen position.
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
-            // SampleSceneColor(uv): the colour of everything drawn before the water.
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareOpaqueTexture.hlsl"
 
             CBUFFER_START(UnityPerMaterial)
@@ -81,13 +73,6 @@ Shader "Water/GerstnerDepth"
                 float4 _WaveD;
             CBUFFER_END
 
-            // ---------------------------------------------------------------------------------
-            // Waves (unchanged from Phase 5)
-            // ---------------------------------------------------------------------------------
-
-            // Displacement of ONE Gerstner wave for a vertex whose REST position is p (world space).
-            // Also adds this wave's contribution to the surface slopes (dT along x, dB along z).
-            // wave = (direction in degrees, steepness, wavelength, phase offset)
             float3 GerstnerWave(float4 wave, float3 p, float t, inout float3 dT, inout float3 dB)
             {
                 float2 D = float2(cos(radians(wave.x)), sin(radians(wave.x)));
@@ -95,7 +80,7 @@ Shader "Water/GerstnerDepth"
                 float omega = sqrt(9.81 * k) * _SpeedScale;
                 float phase = k * dot(D, p.xz) - omega * t + wave.w;
 
-                float s = wave.y;      // steepness = k * amplitude
+                float s = wave.y;   
                 float a = s / k;
 
                 float sinP = sin(phase);
@@ -107,7 +92,6 @@ Shader "Water/GerstnerDepth"
                 return float3(D.x * a * cosP, a * sinP, D.y * a * cosP);
             }
 
-            // Sums all four waves and returns the displaced world position.
             float3 Displace(float3 p0, out float3 dT, out float3 dB)
             {
                 dT = float3(0, 0, 0);
@@ -121,10 +105,6 @@ Shader "Water/GerstnerDepth"
                 return p0 + offset * _AmplitudeScale;
             }
 
-            // ---------------------------------------------------------------------------------
-            // Data passed between stages
-            // ---------------------------------------------------------------------------------
-
             struct Attributes
             {
                 float4 positionOS : POSITION;
@@ -136,13 +116,8 @@ Shader "Water/GerstnerDepth"
                 float4 positionHCS : SV_POSITION;
                 float3 normalWS    : TEXCOORD0;
                 float3 positionWS  : TEXCOORD1;
-                // NEW: screen-space position. xy / w is the screen UV, and w is the eye depth of this water pixel.
                 float4 screenPos   : TEXCOORD2;
             };
-
-            // ---------------------------------------------------------------------------------
-            // Vertex stage (unchanged except for screenPos)
-            // ---------------------------------------------------------------------------------
 
             Varyings vert(Attributes IN)
             {
@@ -177,15 +152,9 @@ Shader "Water/GerstnerDepth"
                 OUT.normalWS    = normalWS;
                 OUT.positionWS  = positionWS;
 
-                // ComputeScreenPos prepares the clip position so that xy / w gives a 0..1 screen UV
-                // (handling the vertical flip some platforms use). Its w is the eye depth of this point.
                 OUT.screenPos   = ComputeScreenPos(OUT.positionHCS);
                 return OUT;
             }
-
-            // ---------------------------------------------------------------------------------
-            // Fragment stage
-            // ---------------------------------------------------------------------------------
 
             half4 frag(Varyings IN) : SV_Target
             {
@@ -196,45 +165,23 @@ Shader "Water/GerstnerDepth"
                 float3 L = mainLight.direction;
 
                 float NdotL = dot(N, L);
-                float wrap = NdotL * 0.5 + 0.5;            // half-Lambert: shadow sides never go fully black
+                float wrap = NdotL * 0.5 + 0.5;            
 
-                // =============================================================================
-                // 1. How much water is there? (NEW)
-                // =============================================================================
-
-                // Where this water pixel is on screen, and how far it is from the camera
-                // measured along the camera's forward axis (eye depth, in world units).
                 float2 screenUV = IN.screenPos.xy / IN.screenPos.w;
                 float waterDepth = IN.screenPos.w;
-
-                // The depth difference below is measured along the camera's forward axis, but light travels
-                // along the view ray. Off-centre pixels have a longer ray for the same depth, so scale by
-                // (ray length / eye depth). This comes from similar triangles.
                 float rayScale = length(IN.positionWS - _WorldSpaceCameraPos) / waterDepth;
 
-                // Eye depth of the opaque surface behind this pixel. The depth texture stores a raw
-                // non-linear value, and LinearEyeDepth converts it back to world units.
                 float sceneDepth = LinearEyeDepth(SampleSceneDepth(screenUV), _ZBufferParams);
                 float thicknessStraight = max(sceneDepth - waterDepth, 0.0) * rayScale;
 
-                // =============================================================================
-                // 2. Refraction: bend where we look up the seabed (NEW)
-                // =============================================================================
-
-                // Normal in view space (x = right, y = up on screen). A perfectly flat surface should cause
-                // no distortion, so subtract what a flat normal would give.
                 float3 nView = TransformWorldToViewDir(N);
                 float3 flatView = TransformWorldToViewDir(float3(0, 1, 0));
                 float2 refractOffset = (nView.xy - flatView.xy) * _RefractionStrength;
 
-                // No distortion where the water is very thin, so the shoreline does not smear.
                 float2 refractedUV = screenUV + refractOffset * saturate(thicknessStraight);
 
                 float refractedDepth = LinearEyeDepth(SampleSceneDepth(refractedUV), _ZBufferParams);
 
-                // If the distorted lookup landed on something IN FRONT of the water (a rock sticking out
-                // of it, say), that object is not behind the water and must not be pulled into it.
-                // Fall back to the undistorted lookup.
                 if (refractedDepth < waterDepth)
                 {
                     refractedUV = screenUV;
@@ -244,38 +191,23 @@ Shader "Water/GerstnerDepth"
                 float thickness = max(refractedDepth - waterDepth, 0.0) * rayScale;
                 float3 sceneColor = SampleSceneColor(refractedUV);
 
-                // =============================================================================
-                // 3. Water colour from depth (NEW)
-                // =============================================================================
-
-                // Beer-Lambert: the fraction of light that survives a path of length d is exp(-sigma * d),
-                // with a different sigma for red, green and blue. Red dies first, blue survives longest.
                 float3 transmittance = exp(-_Absorption.rgb * thickness);
 
-                // Light that falls on the water and scatters back toward the camera.
                 float3 lightOnWater = SampleSH(N) + mainLight.color * wrap;
 
                 float3 body;
                 if (_DepthModel < 0.5)
                 {
-                    // Absorption model: what is behind the water, dimmed per channel by the thickness,
-                    // plus scattered light that takes over as the thickness grows. Absorption only removes
-                    // colour, so the blue of deep water comes from the scattered term.
                     float3 scatter = _ScatterColor.rgb * lightOnWater;
                     body = sceneColor * transmittance + scatter * (1.0 - transmittance);
                 }
                 else
                 {
-                    // The classic cheap version, for comparison: blend two colours by depth.
-                    // It cannot show the seabed, and the colour does not change per channel.
                     float depth01 = saturate(thickness / _DepthRange);
                     body = lerp(_ShallowColor.rgb, _ScatterColor.rgb, depth01) * lightOnWater;
                 }
 
-                // =============================================================================
-                // 4. Fresnel, reflection and sun highlight (from Phase 5)
-                // =============================================================================
-
+    
                 float NdotV = saturate(dot(N, V));
                 float fresnel = _FresnelF0 + (1.0 - _FresnelF0) * pow(1.0 - NdotV, 5.0);
 
@@ -290,14 +222,9 @@ Shader "Water/GerstnerDepth"
                 float spec = pow(saturate(dot(N, H)), shininess) * _SpecIntensity;
                 if (NdotL <= 0.0) spec = 0.0;
 
-                // Shoreline fade (NEW): where the thickness reaches zero the water ends, so fade the surface
-                // effects out over a short distance. The water then blends into the beach.
                 float edge = saturate(thickness / _EdgeSoftness);
 
-                // =============================================================================
-                // Debug views
-                // =============================================================================
-
+ 
                 float thickness10 = saturate(thickness / 10.0);
                 if (_View > 5.5) return half4(transmittance, 1);
                 if (_View > 4.5) return half4(thickness10, thickness10, thickness10, 1);
@@ -306,9 +233,6 @@ Shader "Water/GerstnerDepth"
                 if (_View > 1.5) return half4(fresnel.xxx, 1);
                 if (_View > 0.5) return half4(N * 0.5 + 0.5, 1);
 
-                // =============================================================================
-                // Final colour: energy split between what enters the water and what is reflected
-                // =============================================================================
 
                 float3 color = body * (1.0 - fresnel * edge)
                              + reflection * fresnel * edge * _ReflectionStrength
